@@ -12,6 +12,7 @@ use self::tokens::{ResolvedToken, SpaceTokenContext};
 use super::scrollbar::{render_scrollbar, should_show_scrollbar};
 use super::status::{agent_icon, state_dot, state_label, state_label_color};
 use super::text::{display_width, display_width_u16, truncate_end};
+use super::widgets::panel_contrast_fg;
 use crate::app::state::{AgentPanelSort, Palette};
 use crate::app::{AppState, Mode};
 use crate::detect::AgentState;
@@ -84,18 +85,37 @@ fn agent_panel_sort_label(sort: AgentPanelSort) -> &'static str {
     }
 }
 
-pub(crate) fn agent_panel_toggle_rect(area: Rect, sort: AgentPanelSort) -> Rect {
+pub(crate) fn agent_panel_sort_rect(area: Rect, sort: AgentPanelSort) -> Rect {
     if area.width == 0 || area.height < 2 {
         return Rect::default();
     }
 
-    let label = agent_panel_sort_label(sort);
-    let width = display_width_u16(label);
+    let width = display_width_u16(agent_panel_sort_label(sort)).min(area.width);
     Rect::new(
         area.x + area.width.saturating_sub(width),
         area.y + 1,
         width,
         1,
+    )
+}
+
+pub(crate) fn sidebar_footer_action_rects(footer: Rect) -> (Rect, Rect) {
+    if footer.width == 0 || footer.height == 0 {
+        return (Rect::default(), Rect::default());
+    }
+
+    let gap = u16::from(footer.width >= 3);
+    let available = footer.width.saturating_sub(gap);
+    let new_width = available.div_ceil(2);
+    let menu_width = available.saturating_sub(new_width);
+    (
+        Rect::new(footer.x, footer.y, new_width, footer.height),
+        Rect::new(
+            footer.x + new_width + gap,
+            footer.y,
+            menu_width,
+            footer.height,
+        ),
     )
 }
 
@@ -1093,8 +1113,9 @@ fn render_workspace_list(
         frame.render_widget(
             Paragraph::new(Line::from(vec![Span::styled(
                 " spaces",
-                Style::default().fg(p.overlay0).add_modifier(Modifier::BOLD),
-            )])),
+                Style::default().fg(p.accent).add_modifier(Modifier::BOLD),
+            )]))
+            .style(Style::default().bg(p.surface_dim)),
             Rect::new(area.x, area.y, area.width, 1),
         );
     }
@@ -1241,26 +1262,35 @@ fn render_workspace_list(
     }
 
     if app.mouse_capture && list_bottom > area.y {
-        let new_rect = app.sidebar_new_button_rect();
+        let (new_rect, menu_rect) = sidebar_footer_action_rects(app.sidebar_footer_rect());
+        let attention_badge = app.global_menu_attention_badge_visible();
         frame.render_widget(
-            Paragraph::new(Span::styled(" new", Style::default().fg(p.overlay0))),
+            Paragraph::new("new")
+                .style(
+                    Style::default()
+                        .fg(panel_contrast_fg(p))
+                        .bg(p.accent)
+                        .add_modifier(Modifier::BOLD),
+                )
+                .alignment(Alignment::Center),
             new_rect,
         );
 
-        let menu_rect = app.global_launcher_rect();
-        let menu_line = if app.global_menu_attention_badge_visible() {
+        let menu_line = if attention_badge {
             Line::from(vec![
                 Span::styled(
                     "● ",
                     Style::default().fg(p.accent).add_modifier(Modifier::BOLD),
                 ),
-                Span::styled("menu", Style::default().fg(p.overlay0)),
+                Span::raw("menu"),
             ])
         } else {
-            Line::from(vec![Span::styled("menu", Style::default().fg(p.overlay0))])
+            Line::from("menu")
         };
         frame.render_widget(
-            Paragraph::new(menu_line).alignment(Alignment::Right),
+            Paragraph::new(menu_line)
+                .style(Style::default().fg(p.text).bg(p.surface0))
+                .alignment(Alignment::Center),
             menu_rect,
         );
     }
@@ -1287,19 +1317,23 @@ fn render_agent_detail(
     frame.render_widget(
         Paragraph::new(Line::from(vec![Span::styled(
             " agents",
-            Style::default().fg(p.overlay0).add_modifier(Modifier::BOLD),
-        )])),
+            Style::default().fg(p.accent).add_modifier(Modifier::BOLD),
+        )]))
+        .style(Style::default().bg(p.surface_dim)),
         Rect::new(area.x, area.y + 1, area.width, 1),
     );
-    let toggle_rect = agent_panel_toggle_rect(area, app.agent_panel_sort);
-    if toggle_rect != Rect::default() {
+    let sort_rect = agent_panel_sort_rect(area, app.agent_panel_sort);
+    if sort_rect != Rect::default() {
         frame.render_widget(
-            Paragraph::new(Span::styled(
-                agent_panel_sort_label(app.agent_panel_sort),
-                Style::default().fg(p.overlay0).add_modifier(Modifier::BOLD),
-            ))
-            .alignment(Alignment::Right),
-            toggle_rect,
+            Paragraph::new(agent_panel_sort_label(app.agent_panel_sort))
+                .style(
+                    Style::default()
+                        .fg(p.text)
+                        .bg(p.surface_dim)
+                        .add_modifier(Modifier::UNDERLINED),
+                )
+                .alignment(Alignment::Center),
+            sort_rect,
         );
     }
 
@@ -1427,6 +1461,71 @@ mod tests {
             .collect::<String>()
             .trim_end()
             .to_string()
+    }
+
+    fn rect_text(buffer: &ratatui::buffer::Buffer, rect: Rect) -> String {
+        (rect.x..rect.x + rect.width)
+            .map(|x| buffer[(x, rect.y)].symbol())
+            .collect::<String>()
+            .trim()
+            .to_string()
+    }
+
+    #[test]
+    fn expanded_sidebar_visually_distinguishes_sections_controls_and_actions() {
+        let mut app = crate::app::state::AppState::test_new();
+        app.workspaces = vec![Workspace::test_new("one")];
+        app.ensure_test_terminals();
+
+        let area = Rect::new(0, 0, 26, 20);
+        app.view.sidebar_rect = area;
+        let mut terminal = Terminal::new(TestBackend::new(area.width, area.height)).unwrap();
+        terminal
+            .draw(|frame| render_sidebar(&app, &TerminalRuntimeRegistry::new(), frame, area))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let (workspace_area, agent_area) =
+            expanded_sidebar_sections(area, app.sidebar_section_split);
+
+        assert_eq!(row_text(buffer, workspace_area.y, 25), " spaces");
+        assert_eq!(buffer[(0, workspace_area.y)].bg, app.palette.surface_dim);
+        assert_eq!(buffer[(1, workspace_area.y)].fg, app.palette.accent);
+        assert!(buffer[(1, workspace_area.y)]
+            .modifier
+            .contains(Modifier::BOLD));
+
+        let footer = Rect::new(
+            workspace_area.x,
+            workspace_area.y + workspace_area.height - 1,
+            workspace_area.width,
+            1,
+        );
+        let (new_rect, menu_rect) = sidebar_footer_action_rects(footer);
+        assert_eq!(rect_text(buffer, new_rect), "new");
+        assert_eq!(
+            (new_rect.x..new_rect.x + new_rect.width)
+                .map(|x| buffer[(x, new_rect.y)].bg)
+                .collect::<Vec<_>>(),
+            vec![app.palette.accent; new_rect.width as usize]
+        );
+        assert_eq!(
+            (menu_rect.x..menu_rect.x + menu_rect.width)
+                .map(|x| buffer[(x, menu_rect.y)].bg)
+                .collect::<Vec<_>>(),
+            vec![app.palette.surface0; menu_rect.width as usize]
+        );
+
+        assert_eq!(row_text(buffer, workspace_area.y + 1, 25), "");
+
+        assert!(row_text(buffer, agent_area.y + 1, 25).starts_with(" agents"));
+        assert_eq!(buffer[(0, agent_area.y + 1)].bg, app.palette.surface_dim);
+        let sort_rect = agent_panel_sort_rect(agent_area, AgentPanelSort::Spaces);
+        assert_eq!(rect_text(buffer, sort_rect), "grouped");
+        assert_eq!(
+            buffer[(sort_rect.x, sort_rect.y)].bg,
+            app.palette.surface_dim
+        );
+        assert_eq!(row_text(buffer, agent_area.y + 2, 25), "");
     }
 
     #[test]

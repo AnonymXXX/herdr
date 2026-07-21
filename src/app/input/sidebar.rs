@@ -176,8 +176,7 @@ impl AppState {
 
     pub(crate) fn sidebar_new_button_rect(&self) -> Rect {
         let footer = self.sidebar_footer_rect();
-        let width = 5u16.min(footer.width.max(1));
-        Rect::new(footer.x, footer.y, width, footer.height)
+        crate::ui::sidebar_footer_action_rects(footer).0
     }
 
     pub(crate) fn global_launcher_rect(&self) -> Rect {
@@ -186,14 +185,7 @@ impl AppState {
         }
 
         let footer = self.sidebar_footer_rect();
-        let width = if self.global_menu_attention_badge_visible() {
-            8
-        } else {
-            6
-        }
-        .min(footer.width.max(1));
-        let x = footer.x + footer.width.saturating_sub(width);
-        Rect::new(x, footer.y, width, footer.height)
+        crate::ui::sidebar_footer_action_rects(footer).1
     }
 
     pub(crate) fn global_menu_labels(&self) -> Vec<&'static str> {
@@ -421,7 +413,7 @@ impl AppState {
             self.view.sidebar_rect,
             self.sidebar_section_split,
         );
-        let rect = crate::ui::agent_panel_toggle_rect(detail_area, self.agent_panel_sort);
+        let rect = crate::ui::agent_panel_sort_rect(detail_area, self.agent_panel_sort);
         rect.width > 0
             && col >= rect.x
             && col < rect.x + rect.width
@@ -481,6 +473,24 @@ mod tests {
         detect::{Agent, AgentState},
         workspace::Workspace,
     };
+
+    #[test]
+    fn sidebar_footer_actions_fill_distinct_non_overlapping_button_regions() {
+        let mut app = app_for_mouse_test();
+
+        let new_button = app.state.sidebar_new_button_rect();
+        let app_menu = app.state.global_launcher_rect();
+        assert!(new_button.width > "new".len() as u16);
+        assert!(app_menu.width > "menu".len() as u16);
+        assert!(new_button.x + new_button.width < app_menu.x);
+
+        app.state.view.sidebar_rect = Rect::new(0, 0, 18, 20);
+        let compact_new_button = app.state.sidebar_new_button_rect();
+        let compact_app_menu = app.state.global_launcher_rect();
+        assert!(compact_new_button.width >= "new".len() as u16);
+        assert!(compact_app_menu.width >= "menu".len() as u16);
+        assert!(compact_new_button.x + compact_new_button.width < compact_app_menu.x);
+    }
 
     #[test]
     fn clicking_launcher_opens_global_menu() {
@@ -746,7 +756,7 @@ mod tests {
     }
 
     #[test]
-    fn clicking_agent_panel_toggle_switches_sort() {
+    fn clicking_agent_panel_sort_label_switches_sort() {
         let mut app = app_for_mouse_test();
         app.state.workspaces = vec![Workspace::test_new("test")];
         app.state.active = Some(0);
@@ -758,14 +768,24 @@ mod tests {
             app.state.view.sidebar_rect,
             app.state.sidebar_section_split,
         );
-        let toggle = crate::ui::agent_panel_toggle_rect(detail_area, app.state.agent_panel_sort);
+        let grouped = crate::ui::agent_panel_sort_rect(detail_area, AgentPanelSort::Spaces);
         app.handle_mouse(mouse(
             MouseEventKind::Down(MouseButton::Left),
-            toggle.x,
-            toggle.y,
+            grouped.x,
+            grouped.y,
         ));
 
         assert_eq!(app.state.agent_panel_sort, AgentPanelSort::Priority);
+        assert_eq!(app.state.agent_panel_scroll, 0);
+
+        let priority = crate::ui::agent_panel_sort_rect(detail_area, AgentPanelSort::Priority);
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            priority.x,
+            priority.y,
+        ));
+
+        assert_eq!(app.state.agent_panel_sort, AgentPanelSort::Spaces);
         assert_eq!(app.state.agent_panel_scroll, 0);
     }
 
@@ -1471,10 +1491,18 @@ mod tests {
         app.state.sidebar_spaces.row_gap = 1;
         crate::ui::compute_view(&mut app.state, Rect::new(0, 0, 106, 20));
 
-        assert_eq!(app.state.workspace_drop_index_at_row(0), Some(0));
-        assert_eq!(app.state.workspace_drop_index_at_row(1), Some(0));
-        assert_eq!(app.state.workspace_drop_index_at_row(2), Some(0));
-        assert_eq!(app.state.workspace_drop_index_at_row(3), Some(1));
+        let cards = &app.state.view.workspace_card_areas;
+        let list = app.state.workspace_list_rect();
+        let top_slot = crate::ui::workspace_drop_indicator_row(cards, list, 0).unwrap();
+        let below_first = crate::ui::workspace_drop_indicator_row(cards, list, 1).unwrap();
+
+        assert_ne!(top_slot, below_first);
+        assert_eq!(app.state.workspace_drop_index_at_row(top_slot), Some(0));
+        assert_eq!(
+            app.state.workspace_drop_index_at_row(cards[0].rect.y),
+            Some(0)
+        );
+        assert_eq!(app.state.workspace_drop_index_at_row(below_first), Some(1));
 
         let _ = fs::remove_dir_all(first_repo);
         let _ = fs::remove_dir_all(second_repo);
