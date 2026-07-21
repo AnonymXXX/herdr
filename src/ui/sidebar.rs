@@ -20,6 +20,8 @@ use crate::terminal::TerminalRuntimeRegistry;
 
 const WORKSPACE_SECTION_HEADER_ROWS: u16 = 2;
 const AGENT_PANEL_HEADER_ROWS: u16 = 3;
+const WORKSPACE_ITEM_EXTRA_HEIGHT: u16 = 1;
+const WORKSPACE_CLOSE_CONTROL_WIDTH: u16 = 3;
 
 pub(crate) struct AgentPanelEntry {
     pub ws_idx: usize,
@@ -235,7 +237,19 @@ fn workspace_row_height_in_body(
     indented: bool,
     body_height: u16,
 ) -> u16 {
-    workspace_row_height(app, workspace, indented).min(body_height)
+    workspace_row_height(app, workspace, indented)
+        .saturating_add(WORKSPACE_ITEM_EXTRA_HEIGHT)
+        .min(body_height)
+}
+
+pub(crate) fn workspace_close_rect(card: &crate::app::state::WorkspaceCardArea) -> Rect {
+    let width = card.rect.width.min(WORKSPACE_CLOSE_CONTROL_WIDTH);
+    Rect::new(
+        card.rect.x + card.rect.width.saturating_sub(width),
+        card.rect.y,
+        width,
+        card.rect.height,
+    )
 }
 
 fn workspace_entry_gap(
@@ -1195,9 +1209,14 @@ fn render_workspace_list(
                 suppress_git_details: card.indented,
             },
         );
+        let content_rows = rows.len().min(u16::MAX as usize) as u16;
+        let content_y = row_y + row_height.saturating_sub(content_rows) / 2;
+        let close_rect = workspace_close_rect(card);
+        let content_width = card.rect.width.saturating_sub(close_rect.width);
 
         for (row_index, resolved) in rows.iter().enumerate() {
-            if row_index as u16 >= row_height || row_y + row_index as u16 >= list_bottom {
+            let render_y = content_y.saturating_add(row_index as u16);
+            if render_y >= row_y.saturating_add(row_height) || render_y >= list_bottom {
                 break;
             }
             let mut spans = Vec::new();
@@ -1237,11 +1256,23 @@ fn render_workspace_list(
                 branch_style,
                 branch_style,
                 p,
-                card.rect.width.saturating_sub(prefix_width) as usize,
+                content_width.saturating_sub(prefix_width) as usize,
             ));
             frame.render_widget(
                 Paragraph::new(Line::from(spans)),
-                Rect::new(card.rect.x, row_y + row_index as u16, card.rect.width, 1),
+                Rect::new(card.rect.x, render_y, content_width, 1),
+            );
+        }
+
+        if close_rect.width > 0 && close_rect.height > 0 {
+            let close_y = content_y
+                .saturating_add(content_rows / 2)
+                .min(close_rect.y + close_rect.height - 1);
+            frame.render_widget(
+                Paragraph::new("×")
+                    .style(Style::default().fg(p.overlay0))
+                    .alignment(Alignment::Center),
+                Rect::new(close_rect.x, close_y, close_rect.width, 1),
             );
         }
     }
@@ -1526,6 +1557,32 @@ mod tests {
             app.palette.surface_dim
         );
         assert_eq!(row_text(buffer, agent_area.y + 2, 25), "");
+    }
+
+    #[test]
+    fn workspace_rows_add_vertical_space_and_a_trailing_close_control() {
+        let mut app = crate::app::state::AppState::test_new();
+        app.workspaces = vec![Workspace::test_new("one")];
+        app.sidebar_spaces.rows = vec![vec![crate::config::SpaceSidebarToken::Workspace]];
+        app.ensure_test_terminals();
+
+        let area = Rect::new(0, 0, 26, 20);
+        app.view.sidebar_rect = area;
+        app.view.workspace_card_areas = compute_workspace_card_areas(&app, area);
+        let card = app.view.workspace_card_areas[0];
+        assert_eq!(card.rect.height, 2);
+
+        let mut terminal = Terminal::new(TestBackend::new(area.width, area.height)).unwrap();
+        terminal
+            .draw(|frame| render_sidebar(&app, &TerminalRuntimeRegistry::new(), frame, area))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let content_row = card.rect.y;
+        let close_col = card.rect.x + card.rect.width - 2;
+
+        assert!(row_text(buffer, content_row, card.rect.width).contains("one"));
+        assert_eq!(buffer[(close_col, content_row)].symbol(), "×");
+        assert_eq!(buffer[(close_col, content_row)].fg, app.palette.overlay0);
     }
 
     #[test]
@@ -2166,7 +2223,7 @@ mod tests {
         ];
         app.sidebar_spaces.row_gap = 1;
 
-        let (cards, headers) = compute_workspace_list_areas(&app, Rect::new(0, 0, 30, 20));
+        let (cards, headers) = compute_workspace_list_areas(&app, Rect::new(0, 0, 30, 30));
 
         assert!(headers.is_empty());
         assert_eq!(cards[0].ws_idx, 0);
@@ -2188,7 +2245,7 @@ mod tests {
         app.sidebar_spaces.rows = vec![vec![crate::config::SpaceSidebarToken::Workspace]];
         app.sidebar_spaces.row_gap = 2;
 
-        let (spacious, _) = compute_workspace_list_areas(&app, Rect::new(0, 0, 30, 30));
+        let (spacious, _) = compute_workspace_list_areas(&app, Rect::new(0, 0, 30, 40));
         assert_eq!(
             spacious[1].rect.y,
             spacious[0].rect.y + spacious[0].rect.height + 2
@@ -2201,18 +2258,18 @@ mod tests {
             spacious[3].rect.y,
             spacious[2].rect.y + spacious[2].rect.height + 2
         );
-        let spacious_metrics = workspace_list_scroll_metrics(&app, Rect::new(0, 0, 30, 7));
+        let spacious_metrics = workspace_list_scroll_metrics(&app, Rect::new(0, 0, 30, 10));
         assert_eq!(spacious_metrics.viewport_rows, 2);
         assert_eq!(spacious_metrics.max_offset_from_bottom, 2);
 
         app.sidebar_spaces.row_gap = 0;
-        let (packed, _) = compute_workspace_list_areas(&app, Rect::new(0, 0, 30, 30));
+        let (packed, _) = compute_workspace_list_areas(&app, Rect::new(0, 0, 30, 40));
         assert!(packed
             .windows(2)
             .all(|pair| pair[1].rect.y == pair[0].rect.y + pair[0].rect.height));
-        let packed_metrics = workspace_list_scroll_metrics(&app, Rect::new(0, 0, 30, 7));
-        assert_eq!(packed_metrics.viewport_rows, 4);
-        assert_eq!(packed_metrics.max_offset_from_bottom, 0);
+        let packed_metrics = workspace_list_scroll_metrics(&app, Rect::new(0, 0, 30, 10));
+        assert_eq!(packed_metrics.viewport_rows, 3);
+        assert_eq!(packed_metrics.max_offset_from_bottom, 1);
     }
 
     #[test]
@@ -2225,12 +2282,16 @@ mod tests {
         ];
         app.sidebar_spaces.rows = vec![vec![crate::config::SpaceSidebarToken::Workspace]];
         app.sidebar_spaces.row_gap = 0;
-        let area = Rect::new(0, 0, 30, 20);
+        let area = Rect::new(0, 0, 30, 40);
         app.view.workspace_card_areas = compute_workspace_card_areas(&app, area);
         let list_area = workspace_list_rect(area, app.sidebar_section_split);
         let indicator_row =
             workspace_drop_indicator_row(&app.view.workspace_card_areas, list_area, 2).unwrap();
-        assert_eq!(indicator_row, app.view.workspace_card_areas[1].rect.y);
+        assert_eq!(
+            indicator_row,
+            app.view.workspace_card_areas[1].rect.y + app.view.workspace_card_areas[1].rect.height
+                - 1
+        );
         app.drag = Some(crate::app::state::DragState {
             target: crate::app::state::DragTarget::WorkspaceReorder {
                 source_ws_idx: 0,
@@ -2290,7 +2351,7 @@ mod tests {
             workspace_with_worktree_space("one", Some("repo-key"), "/repo/herdr-one"),
             workspace_with_worktree_space("two", Some("repo-key"), "/repo/herdr-two"),
         ];
-        let area = Rect::new(0, 0, 30, 20);
+        let area = Rect::new(0, 0, 30, 40);
         app.workspace_scroll = normalized_workspace_scroll(&app, area, 2);
 
         let (cards, headers) = compute_workspace_list_areas(&app, area);

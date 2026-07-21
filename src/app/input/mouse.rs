@@ -19,7 +19,8 @@ use super::WheelRouting;
 use super::{
     modal::{
         apply_global_menu_action, confirm_close_cancel, global_menu_actions, leave_modal,
-        modal_action_from_buttons, open_global_menu, open_new_tab_dialog, ModalAction,
+        modal_action_from_buttons, open_confirm_close, open_global_menu, open_new_tab_dialog,
+        ModalAction,
     },
     settings::SettingsAction,
     ScrollbarClickTarget, TAB_DRAG_THRESHOLD, WORKSPACE_DRAG_THRESHOLD,
@@ -28,6 +29,9 @@ use super::{
 pub(super) enum MouseAction {
     Settings(SettingsAction),
     FocusWorkspace {
+        ws_idx: usize,
+    },
+    CloseWorkspace {
         ws_idx: usize,
     },
     FocusTab {
@@ -555,13 +559,24 @@ impl AppState {
                         return None;
                     }
 
+                    if let Some(ws_idx) = self.workspace_close_at(mouse.column, mouse.row) {
+                        self.selected = ws_idx;
+                        if self.confirm_close {
+                            open_confirm_close(self);
+                            return None;
+                        }
+                        self.mode = Mode::Navigate;
+                        return Some(MouseAction::CloseWorkspace { ws_idx });
+                    }
+
                     let cards = if self.view.workspace_card_areas.is_empty() {
                         crate::ui::compute_workspace_card_areas(self, self.view.sidebar_rect)
                     } else {
                         self.view.workspace_card_areas.clone()
                     };
                     if let Some(card) = cards.iter().find(|card| {
-                        mouse.row == card.rect.y
+                        mouse.row >= card.rect.y
+                            && mouse.row < card.rect.y + card.rect.height
                             && mouse.column == card.rect.x
                             && mouse.column < card.rect.x + card.rect.width
                     }) {

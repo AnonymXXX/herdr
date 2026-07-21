@@ -308,6 +308,27 @@ impl AppState {
         })
     }
 
+    pub(super) fn workspace_close_at(&self, col: u16, row: u16) -> Option<usize> {
+        if self.sidebar_collapsed {
+            return None;
+        }
+
+        let cards = if self.view.workspace_card_areas.is_empty() {
+            crate::ui::compute_workspace_card_areas(self, self.view.sidebar_rect)
+        } else {
+            self.view.workspace_card_areas.clone()
+        };
+
+        cards.iter().find_map(|card| {
+            let close = crate::ui::workspace_close_rect(card);
+            (col >= close.x
+                && col < close.x + close.width
+                && row >= close.y
+                && row < close.y + close.height)
+                .then_some(card.ws_idx)
+        })
+    }
+
     pub(super) fn collapsed_workspace_at_row(&self, row: u16) -> Option<usize> {
         if !self.sidebar_collapsed {
             return None;
@@ -1113,7 +1134,7 @@ mod tests {
         app.state.workspaces = vec![Workspace::test_new("a"), Workspace::test_new("b")];
         app.state.active = Some(0);
         app.state.selected = 0;
-        crate::ui::compute_view(&mut app.state, Rect::new(0, 0, 106, 20));
+        crate::ui::compute_view(&mut app.state, Rect::new(0, 0, 106, 40));
         let target_row = app.state.view.workspace_card_areas[1].rect.y;
 
         app.handle_mouse(mouse(
@@ -1131,6 +1152,54 @@ mod tests {
         let snapshot = capture_snapshot(&app.state);
         assert_eq!(snapshot.active, Some(1));
         assert_eq!(snapshot.selected, 1);
+    }
+
+    #[test]
+    fn clicking_workspace_close_control_opens_confirmation_without_starting_a_press() {
+        let mut app = app_for_mouse_test();
+        app.state.workspaces = vec![Workspace::test_new("a"), Workspace::test_new("b")];
+        app.state.active = Some(0);
+        app.state.selected = 0;
+        app.state.confirm_close = true;
+        crate::ui::compute_view(&mut app.state, Rect::new(0, 0, 106, 40));
+        let target = app.state.view.workspace_card_areas[1].rect;
+
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            target.x + target.width - 2,
+            target.y + target.height / 2,
+        ));
+
+        assert_eq!(app.state.mode, Mode::ConfirmClose);
+        assert_eq!(app.state.selected, 1);
+        assert_eq!(app.state.active, Some(0));
+        assert_eq!(app.state.workspaces.len(), 2);
+        assert!(app.state.workspace_press.is_none());
+    }
+
+    #[test]
+    fn clicking_workspace_close_control_routes_immediately_through_api_when_unconfirmed() {
+        let mut app = app_for_mouse_test();
+        app.state.workspaces = vec![Workspace::test_new("a"), Workspace::test_new("b")];
+        app.state.active = Some(0);
+        app.state.selected = 0;
+        app.state.confirm_close = false;
+        crate::ui::compute_view(&mut app.state, Rect::new(0, 0, 106, 40));
+        let target = app.state.view.workspace_card_areas[1].rect;
+
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            target.x + target.width - 2,
+            target.y + target.height / 2,
+        ));
+
+        assert_eq!(app.state.workspaces.len(), 1);
+        assert_eq!(app.state.workspaces[0].display_name(), "a");
+        assert_eq!(app.state.active, Some(0));
+        assert!(app.state.workspace_press.is_none());
+        assert!(app.event_hub.events_after(0).iter().any(|(_, event)| {
+            matches!(event.event, crate::api::schema::EventKind::WorkspaceClosed)
+        }));
     }
 
     #[test]
@@ -1251,8 +1320,13 @@ mod tests {
         let selected_id = app.state.workspaces[2].id.clone();
         app.state.active = Some(1);
         app.state.selected = 2;
-        crate::ui::compute_view(&mut app.state, Rect::new(0, 0, 106, 20));
-        let packed_boundary_row = app.state.view.workspace_card_areas[1].rect.y;
+        crate::ui::compute_view(&mut app.state, Rect::new(0, 0, 106, 40));
+        let packed_boundary_row = crate::ui::workspace_drop_indicator_row(
+            &app.state.view.workspace_card_areas,
+            app.state.workspace_list_rect(),
+            2,
+        )
+        .unwrap();
         assert_eq!(
             app.state.workspace_drop_index_at_row(packed_boundary_row),
             Some(2)
@@ -1516,7 +1590,7 @@ mod tests {
             Workspace::test_new("b"),
             Workspace::test_new("c"),
         ];
-        crate::ui::compute_view(&mut app.state, Rect::new(0, 0, 106, 24));
+        crate::ui::compute_view(&mut app.state, Rect::new(0, 0, 106, 40));
 
         let cards = &app.state.view.workspace_card_areas;
         let bottom_slot = crate::ui::workspace_drop_indicator_row(

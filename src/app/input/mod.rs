@@ -335,6 +335,9 @@ impl App {
                     MouseAction::FocusWorkspace { ws_idx } => {
                         self.focus_workspace_idx_via_api(ws_idx)
                     }
+                    MouseAction::CloseWorkspace { ws_idx } => {
+                        self.close_workspace_idx_via_api(ws_idx)
+                    }
                     MouseAction::FocusTab { tab_idx } => self.focus_tab_idx_via_api(tab_idx),
                     MouseAction::FocusPane { ws_idx, pane_id } => {
                         self.focus_pane_internal_via_api(ws_idx, pane_id)
